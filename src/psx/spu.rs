@@ -168,6 +168,25 @@ impl Spu {
         }
     }
 
+    /// This method is a bit hacky but the idea is that old savestates don't have the reverb config,
+    /// so loading them inits them to 0 and that corrupts everything.
+    ///
+    /// However the entire config is always available in `regs`, so we can use that to restore a
+    /// reasonable state
+    pub fn reconfig_reverb(&mut self) {
+        if self.reverb_index != 0 || self.reverb_start != 0 {
+            // If this is non-0 the savestate should have everything already
+            return;
+        }
+
+        warn!("SPU reverb seems to be missing, reloading the config from the raw regs");
+
+        self.reverb_out_volume_left = self.regs[regmap::REVERB_VOLUME_LEFT] as i16;
+        self.reverb_out_volume_right = self.regs[regmap::REVERB_VOLUME_RIGHT] as i16;
+        self.reverb_start = to_ram_index(self.regs[regmap::REVERB_BASE]);
+        self.reverb_index = self.reverb_start;
+    }
+
     pub fn set_reverb_enable(&mut self, en: bool) {
         self.reverb_enable_override = en
     }

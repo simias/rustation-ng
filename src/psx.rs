@@ -176,9 +176,17 @@ impl Psx {
             }
         }
 
+        psx.reloaded();
+
         *self = *psx;
 
         Ok(())
+    }
+
+    /// Should be called when a savestate is reloaded to do bookkeeping. This is intended to be used
+    /// for migrating older savestate formats.
+    pub fn reloaded(&mut self) {
+        self.spu.reconfig_reverb();
     }
 
     pub fn video_standard(&self) -> VideoStandard {
