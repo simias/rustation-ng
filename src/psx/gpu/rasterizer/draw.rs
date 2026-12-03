@@ -780,7 +780,19 @@ impl Rasterizer {
             return;
         }
 
-        if y_max < self.clip_y_min || y_min > self.clip_y_max {
+        // Clip test is done on unsigned 11-bit masked coordinates, for some reason
+        let us = self.vram.upscale_shift;
+
+        let mut y_min_u = !0u32;
+        let mut y_max_u = 0u32;
+
+        for v in vertices.iter() {
+            let yu = (v.position.y as u32) & ((1 << (us + 11)) - 1);
+            y_min_u = y_min_u.min(yu);
+            y_max_u = y_max_u.max(yu);
+        }
+
+        if y_max_u < (self.clip_y_min as u32) || y_min_u > (self.clip_y_max as u32) {
             // The triangle is fully above or below the clip area, we don't have anything to draw
             return;
         }
@@ -809,7 +821,15 @@ impl Rasterizer {
             return;
         }
 
-        if x_max < self.clip_x_min || x_min > self.clip_x_max {
+        // Same as above, clip calculated on 11bit unsigned vals
+        let mut x_min_u = !0u32;
+        let mut x_max_u = 0u32;
+        for v in vertices.iter() {
+            let xu = (v.position.x as u32) & ((1 << (11 + us)) - 1);
+            x_min_u = x_min_u.min(xu);
+            x_max_u = x_max_u.max(xu);
+        }
+        if x_max_u < (self.clip_x_min as u32) || x_min_u > (self.clip_x_max as u32) {
             // The triangle is fully to the left or right of the draw area, we don't have anything
             // to draw
             return;
@@ -1010,6 +1030,8 @@ impl Rasterizer {
         let mut left_x = rc.left_x;
         let mut right_x = rc.right_x;
 
+        let raster_bits = 11 << self.vram.upscale_shift;
+
         if dir == RasterDir::Up {
             while y != rc.end_y {
                 // We move first, then we draw.
@@ -1017,14 +1039,16 @@ impl Rasterizer {
                 left_x -= rc.left_dxdy;
                 right_x -= rc.right_dxdy;
 
-                if y < self.clip_y_min {
+                let y_raster = extend_to_i32(y as u32, raster_bits);
+
+                if y_raster < self.clip_y_min {
                     // We left the drawing area
                     break;
                 }
 
-                if y <= self.clip_y_max {
+                if y_raster <= self.clip_y_max {
                     self.rasterize_scanline::<Transparency, Texture, Shading>(
-                        y,
+                        y_raster,
                         left_x.truncate(),
                         right_x.truncate(),
                         vars.clone(),
@@ -1034,14 +1058,16 @@ impl Rasterizer {
             }
         } else {
             while y != rc.end_y {
-                if y > self.clip_y_max {
+                let y_raster = extend_to_i32(y as u32, raster_bits);
+
+                if y_raster > self.clip_y_max {
                     // We left the drawing area
                     break;
                 }
 
-                if y >= self.clip_y_min {
+                if y_raster >= self.clip_y_min {
                     self.rasterize_scanline::<Transparency, Texture, Shading>(
-                        y,
+                        y_raster,
                         left_x.truncate(),
                         right_x.truncate(),
                         vars.clone(),
@@ -1069,22 +1095,36 @@ impl Rasterizer {
         Texture: TextureMode,
         Shading: ShadingMode,
     {
-        let start_x = max(left_x, self.clip_x_min);
-        let end_x = min(right_x, self.clip_x_max + 1);
-
         if !self.can_draw_to_line(y) {
             return;
         }
 
-        if start_x >= end_x {
+        // There's some sneaky 11bit arithmetics at play here, and it's important to get them right
+        // because otherwise things go wrong, for instance the Dollet bridge in FFVIII
+        //
+        // But *also* we should not do the sign-extension too early, because otherwise it causes
+        // other issues.
+        let mut w = right_x - left_x;
+        let mut x = extend_to_i32(left_x as u32, 11 << self.vram.upscale_shift);
+        let mut start_x = left_x;
+
+        if x < self.clip_x_min {
+            let delta = self.clip_x_min - x;
+            start_x += delta;
+            x += delta;
+            w -= delta;
+        }
+        if x + w > self.clip_x_max + 1 {
+            w = self.clip_x_max + 1 - x;
+        }
+        if w <= 0 {
             // Line is either 0-length or clipped
             return;
         }
 
-        // We "move" the variables to the start of the line
         vars.translate_by::<Texture, Shading>(deltas, start_x, y);
 
-        for x in start_x..end_x {
+        for x in x..x + w {
             if Texture::is_textured() {
                 let texel = self.get_texel(vars.u(), vars.v());
                 // If the pixel is equal to 0 (including mask bit) then we don't draw it
@@ -1153,10 +1193,10 @@ impl Rasterizer {
         let clip_x_max = self.clip_x_max >> self.vram.upscale_shift;
         let clip_y_max = self.clip_y_max >> self.vram.upscale_shift;
 
-        let mut x_start = origin.x();
+        let mut x_start = extend_to_i32((origin.x() >> self.vram.upscale_shift) as u32, 11);
         let x_end = min(x_start + width, clip_x_max + 1);
 
-        let mut y_start = origin.y();
+        let mut y_start = extend_to_i32((origin.y() >> self.vram.upscale_shift) as u32, 11);
         let y_end = min(y_start + height, clip_y_max + 1);
 
         if x_start < clip_x_min {
@@ -1273,10 +1313,17 @@ impl Rasterizer {
         let min_y = min(start_y, end_y);
         let max_y = max(start_y, end_y);
 
-        let clipped = min_y > self.clip_y_max
-            || max_y < self.clip_y_min
-            || min_x > self.clip_x_max
-            || max_x < self.clip_x_min;
+        let clip_mask = (1 << (11 + self.vram.upscale_shift)) - 1;
+
+        let min_x_u = ((min_x as u32) & clip_mask).min((max_x as u32) & clip_mask);
+        let max_x_u = ((min_x as u32) & clip_mask).max((max_x as u32) & clip_mask);
+        let min_y_u = ((min_y as u32) & clip_mask).min((max_y as u32) & clip_mask);
+        let max_y_u = ((min_y as u32) & clip_mask).max((max_y as u32) & clip_mask);
+
+        let clipped = max_y_u < (self.clip_y_min as u32)
+            || min_y_u > (self.clip_y_max as u32)
+            || max_x_u < (self.clip_x_min as u32)
+            || min_x_u > (self.clip_x_max as u32);
 
         if clipped {
             // The line is completely outside of the clipping area
@@ -1310,8 +1357,8 @@ impl Rasterizer {
         let mut blue = FpVar::new_center(start.blue());
 
         for _t in 0..=long_edge {
-            let x = lx.truncate() & 0x7ff;
-            let y = ly.truncate() & 0x7ff;
+            let x = extend_to_i32(lx.truncate() as u32, 11 << self.vram.upscale_shift);
+            let y = extend_to_i32(ly.truncate() as u32, 11 << self.vram.upscale_shift);
             let r = red.truncate();
             let g = green.truncate();
             let b = blue.truncate();

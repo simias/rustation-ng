@@ -220,6 +220,13 @@ where
     // The area of the triangle is half the magnitude of the cross-product.
     let triangle_area = cross.abs() / 2;
 
+    // Clip test are done on the 11-bit sign-extended coordinates (but not the various tests above,
+    // this isn't a bug).
+    let min_x = extend_to_i32(min_x as u32, 11);
+    let max_x = extend_to_i32(max_x as u32, 11);
+    let min_y = extend_to_i32(min_y as u32, 11);
+    let max_y = extend_to_i32(max_y as u32, 11);
+
     // True if the triangle clips with at least one side of the drawing area
     let clip = min_x < psx.gpu.clip_x_min
         || max_x > psx.gpu.clip_x_max
@@ -452,10 +459,10 @@ where
         }
     };
 
-    let min_x = top_left_corner.x;
-    let min_y = top_left_corner.y;
-    let max_x = top_left_corner.x + width;
-    let max_y = top_left_corner.y + height;
+    let min_x = extend_to_i32(top_left_corner.x as u32, 11);
+    let min_y = extend_to_i32(top_left_corner.y as u32, 11);
+    let max_x = min_x + width;
+    let max_y = min_y + height;
 
     if min_x < psx.gpu.clip_x_min {
         width -= psx.gpu.clip_x_min - min_x;
