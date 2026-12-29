@@ -364,11 +364,6 @@ impl Rasterizer {
             return;
         }
 
-        if self.display_off {
-            // Output only black pixels
-            return;
-        }
-
         if line < self.display_line_start || line >= self.display_line_end {
             // Video is not active
             return;
@@ -399,7 +394,14 @@ impl Rasterizer {
 
         let width = min(self.cur_frame.width, xres);
 
-        if self.display_mode.output_24bpp() {
+        if self.display_off {
+            // Output only black pixels
+            for y in 0..(1 << self.vram.upscale_shift) {
+                for x in 0..self.cur_frame.width {
+                    self.cur_frame.set_pixel(x, frame_y + y, 0);
+                }
+            }
+        } else if self.display_mode.output_24bpp() {
             // GPU is in 24bpp mode, we need to do some bitwise magic to recreate the values
             // correctly
 
