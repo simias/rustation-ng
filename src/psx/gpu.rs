@@ -1023,18 +1023,17 @@ impl DisplayMode {
         self.is_interlaced() && two_fields
     }
 
-    /// Retrieve the approximate horizontal resolution of the active video. This is an
-    /// approximation because it will also depend on the timing configuration of the output (column
-    /// start/column end etc...).
-    fn xres(self) -> u16 {
+    /// Returns the divider ratio between the GPU clock and the output pixel clock. This, coupled
+    /// with the column start/end, sets the X resolution
+    fn pixel_divider(self) -> u16 {
         if (self.0 & (1 << 6)) != 0 {
-            368
+            7
         } else {
             match self.0 & 3 {
-                0 => 256,
-                1 => 320,
-                2 => 512,
-                3 => 640,
+                0 => 10,
+                1 => 8,
+                2 => 5,
+                3 => 4,
                 _ => unreachable!(),
             }
         }

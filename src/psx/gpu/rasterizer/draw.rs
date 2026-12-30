@@ -258,7 +258,6 @@ impl Rasterizer {
                     }
                     Command::Gp1(v) => self.gp1(*v),
                     Command::Quit => return,
-                    // XXX draw one line at a time
                     Command::EndOfLine(l) => self.finish_line(*l),
                     Command::EndOfFrame => {
                         let frame = self.new_frame();
@@ -379,6 +378,16 @@ impl Rasterizer {
         self.output_line(self.display_vram_x_start, vram_y, frame_y);
     }
 
+    fn xres(&self) -> u16 {
+        let w = self
+            .display_column_end
+            .saturating_sub(self.display_column_start);
+        let w = w / self.display_mode.pixel_divider();
+
+        // Rounding per No$
+        (w + 2) & !3
+    }
+
     fn output_line(&mut self, x_start: u16, vram_y: u16, frame_y: u16) {
         let x_start = u32::from(x_start) << self.vram.upscale_shift;
         let frame_y = u32::from(frame_y) << self.vram.upscale_shift;
@@ -390,7 +399,7 @@ impl Rasterizer {
             return;
         }
 
-        let xres = u32::from(self.display_mode.xres()) << self.vram.upscale_shift;
+        let xres = u32::from(self.xres()) << self.vram.upscale_shift;
 
         let width = min(self.cur_frame.width, xres);
 
@@ -483,11 +492,7 @@ impl Rasterizer {
 
         let (width, height) = match self.vram_display_mode {
             VRamDisplayMode::Native => {
-                // XXX For now we approximate the dimensions of the visible area of the image.
-                // For better accuracy we should be emulating the output video timings more accurately
-                // but it's probably not worth it for now.
-
-                let width = self.display_mode.xres();
+                let width = self.xres();
 
                 let mut height = self.display_line_end - self.display_line_start;
                 if interlaced {
