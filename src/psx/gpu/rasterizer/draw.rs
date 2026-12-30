@@ -12,7 +12,9 @@ use crate::psx::gpu::commands::{NoTexture, Opaque, ShadingMode, TextureBlending,
 use crate::psx::gpu::commands::{Shaded, vram_access_dimensions};
 use crate::psx::gpu::commands::{TextureMode, TransparencyMode};
 
-use crate::psx::gpu::{DisplayMode, DrawMode, MaskSettings, TextureWindow, TransparencyFunction};
+use crate::psx::gpu::{
+    DisplayMode, DrawMode, MaskSettings, TextureWindow, TransparencyFunction, VideoStandard,
+};
 use fixed_point::{FpCoord, FpVar};
 use serde::de::{self, Deserialize, Deserializer, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeTuple, Serializer};
@@ -102,6 +104,12 @@ pub struct Rasterizer {
     draw_wireframe: bool,
     /// If false we don't draw triangles or quads
     draw_polygons: bool,
+    /// If we're emulating the CRT aperture, this contains the NTSC config.
+    #[serde(skip)]
+    aperture_ntsc: Option<ApertureGeometry>,
+    /// If we're emulating the CRT aperture, this contains the PAL config.
+    #[serde(skip)]
+    aperture_pal: Option<ApertureGeometry>,
 }
 
 impl Rasterizer {
@@ -135,6 +143,8 @@ impl Rasterizer {
             display_bottom_field: false,
             draw_wireframe: false,
             draw_polygons: true,
+            aperture_ntsc: None,
+            aperture_pal: None,
         }
     }
 
@@ -318,6 +328,58 @@ impl Rasterizer {
             }
             RasterizerOption::Wireframe(v) => self.draw_wireframe = v,
             RasterizerOption::DrawPolygons(v) => self.draw_polygons = v,
+            RasterizerOption::ApertureGeometryNtsc {
+                active_line_start,
+                active_column_start,
+            } => {
+                if active_line_start == 0 && active_column_start == 0 {
+                    self.aperture_ntsc = None;
+                } else {
+                    self.aperture_ntsc = Some(ApertureGeometry {
+                        active_line_start,
+                        active_line_end: active_line_start + 240,
+                        active_column_start,
+                        active_column_end: active_column_start + 2560,
+                    });
+                }
+            }
+            RasterizerOption::ApertureGeometryPal {
+                active_line_start,
+                active_column_start,
+            } => {
+                if active_line_start == 0 && active_column_start == 0 {
+                    self.aperture_pal = None;
+                } else {
+                    self.aperture_pal = Some(ApertureGeometry {
+                        active_line_start,
+                        active_line_end: active_line_start + 256,
+                        active_column_start,
+                        active_column_end: active_column_start + 2560,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Returns the aperture geometry (what part of the screen is visible)
+    fn geom(&self) -> ApertureGeometry {
+        let ap = match self.display_mode.standard() {
+            VideoStandard::Ntsc => self.aperture_ntsc,
+            VideoStandard::Pal => self.aperture_pal,
+        };
+
+        match ap {
+            Some(g) => g,
+            None => {
+                // We are not emulating the aperture, just return whatever the game has configured
+                // to display it in its entirety, without any overscan.
+                ApertureGeometry {
+                    active_line_start: self.display_line_start,
+                    active_line_end: self.display_line_end,
+                    active_column_start: self.display_column_start,
+                    active_column_end: self.display_column_end,
+                }
+            }
         }
     }
 
@@ -328,57 +390,104 @@ impl Rasterizer {
             return;
         }
 
-        if line < self.display_line_start || line >= self.display_line_end {
+        let g = self.geom();
+
+        if line < g.active_line_start || line >= g.active_line_end {
             // Video is not active
             return;
         }
 
-        let mut frame_y = line - self.display_line_start;
-        if self.display_mode.is_true_interlaced() {
+        let mut frame_y = line - g.active_line_start;
+        if self.display_mode.is_interlaced() {
             frame_y = (frame_y << 1) | (self.display_bottom_field as u16);
         }
 
-        let vram_y = self.display_vram_y_start + frame_y;
+        let fw = self.cur_frame.width;
+        let fh = self.cur_frame.height;
 
-        self.output_line(self.display_vram_x_start, vram_y, frame_y);
-    }
-
-    fn xres(&self) -> u16 {
-        let w = self
-            .display_column_end
-            .saturating_sub(self.display_column_start);
-        let w = w / self.display_mode.pixel_divider();
-
-        // Rounding per No$
-        (w + 2) & !3
-    }
-
-    fn output_line(&mut self, x_start: u16, vram_y: u16, frame_y: u16) {
-        if frame_y >= self.cur_frame.height {
-            // Out-of-frame. This should only happen if the video mode changed within the current
-            // frame, or for the very last line of the bottom field when we're interlaced.
+        if frame_y >= fh {
+            // We probably just changed the video mode and haven't created a new frame yet
             return;
         }
 
-        let xres = self.xres();
+        // Start by blanking the line unconditionally (this way we don't have to worry about
+        // explicitly blanking the borders later)
+        for x in 0..self.cur_frame.width {
+            self.cur_frame.set_pixel(x, frame_y, 0);
+        }
 
-        let width = min(self.cur_frame.width, xres);
+        // If we're emulating the aperture, it's possible that the simulated CRT aperture won't line
+        // exactly with the game-provided timings, in which case we can either end up with borders
+        // or with overscan.
+        let in_border = line < self.display_line_start || line >= self.display_line_end;
 
-        if self.display_off {
-            // Output only black pixels
-            for x in 0..self.cur_frame.width {
-                self.cur_frame.set_pixel(x, frame_y, 0);
-            }
-        } else if self.display_mode.output_24bpp() {
+        if self.display_off || in_border {
+            // Nothing to draw
+            return;
+        }
+
+        let pd = self.display_mode.pixel_divider();
+        let pdi = i32::from(pd);
+
+        // We are inside the configured aperture and not in the border at the top or bottom, we have
+        // to output pixels.
+        //
+        // We need to be careful however: the aperture and the game-configured display area can
+        // intersect on either side.
+        let mut frame_x = 0;
+        // The X offset is tricky because pixel size is normally 2 bytes, but can be 3 in 24bpp
+        let mut vram_x_byte = self.display_vram_x_start * 2;
+
+        // Number of pixels the GPU wants to output (can be cropped by the aperture later)
+        let mut npix_gpu = self
+            .display_column_end
+            .saturating_sub(self.display_column_start)
+            / pd;
+        // XXX No$ says that the hardware rounds like this, not checked on real hardware
+        npix_gpu = (npix_gpu + 2) & !3;
+
+        let mut npix_aperture =
+            (g.active_column_end.saturating_sub(g.active_column_start) + (pd >> 1)) / pd;
+
+        // Handle horizontal overscan
+        let x_ovs = i32::from(g.active_column_start) - i32::from(self.display_column_start);
+
+        // Convert from cycles to pixels, with rounding
+        let x_ovs = (x_ovs + (pdi >> 1)) / pdi;
+
+        if x_ovs < 0 {
+            // We have a border on the left, skip it
+            let crop = (-x_ovs) as u16;
+            frame_x = fw.min(crop);
+            npix_aperture -= crop;
+        } else if x_ovs > 0 {
+            // We have overscan on the left
+            let crop = x_ovs as u16;
+
+            let crop_bytes = if self.display_mode.output_24bpp() {
+                crop * 3
+            } else {
+                crop * 2
+            };
+
+            vram_x_byte = (vram_x_byte + crop_bytes) & 0x7ff;
+            npix_gpu -= crop;
+        }
+
+        let npix = npix_gpu.min(npix_aperture).min(fw - frame_x);
+
+        let mut vram_line = line - self.display_line_start;
+        if self.display_mode.is_true_interlaced() {
+            vram_line = (vram_line << 1) | (self.display_bottom_field as u16);
+        }
+        let vram_y = self.display_vram_y_start + vram_line;
+
+        if self.display_mode.output_24bpp() {
             // GPU is in 24bpp mode, we need to do some bitwise magic to recreate the values
             // correctly
-
-            // X position in the framebuffer, in Byte
-            let mut fb_x = x_start * 2;
-
-            for x in 0..width {
+            for x in 0..npix {
                 // We need two consecutive pixels
-                let p_x = fb_x >> 1;
+                let p_x = vram_x_byte >> 1;
                 let p1 = self.read_pixel(p_x, vram_y);
                 let p2 = self.read_pixel((p_x + 1) & 0x3ff, vram_y);
 
@@ -389,7 +498,7 @@ impl Rasterizer {
                 let mut p = p1 | (p2 << 16);
 
                 // Realign
-                p >>= (fb_x & 1) * 8;
+                p >>= (vram_x_byte & 1) * 8;
                 p &= 0xff_ff_ff;
 
                 // Convert from BGR to RGB
@@ -397,15 +506,16 @@ impl Rasterizer {
                 out |= p >> 16;
                 out |= p << 16;
 
-                self.cur_frame.set_pixel(x, frame_y, out);
+                self.cur_frame.set_pixel(frame_x + x, frame_y, out);
 
-                fb_x = (fb_x + 3) & 0x7ff;
+                vram_x_byte = (vram_x_byte + 3) & 0x7ff;
             }
         } else {
-            // GPU outputs pixels "normally", 15bpp native
-            for x in 0..width {
-                let p = self.read_pixel(x_start + x, vram_y);
-                self.cur_frame.set_pixel(x, frame_y, p.to_rgb888());
+            let vram_x = vram_x_byte >> 1;
+            for x in 0..npix {
+                let p = self.read_pixel((vram_x + x) & 0x3ff, vram_y);
+                self.cur_frame
+                    .set_pixel(frame_x + x, frame_y, p.to_rgb888());
             }
         }
     }
@@ -444,17 +554,18 @@ impl Rasterizer {
 
     /// Creates a new, blank frame and returns the previous one
     fn new_frame(&mut self) -> Frame {
-        let interlaced = self.display_mode.is_true_interlaced();
+        let interlaced = self.display_mode.is_interlaced();
 
         let (width, height) = match self.vram_display_mode {
             VRamDisplayMode::Native => {
-                let width = self.xres();
+                let g = self.geom();
 
-                let mut height = self.display_line_end - self.display_line_start;
+                let width = g.width_pixels(self.display_mode);
+
+                let mut height = g.field_height();
+
                 if interlaced {
                     height *= 2;
-                    // Last line of the bottom field isn't drawn
-                    height -= 1;
                 }
 
                 (width, height)
@@ -3744,5 +3855,38 @@ impl<'de> Deserialize<'de> for VRam {
             phantom: PhantomData,
         };
         deserializer.deserialize_tuple(1024 * 512, visitor)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Copy, Clone, Debug)]
+struct ApertureGeometry {
+    /// First visible line
+    active_line_start: u16,
+    /// One past the last visible line
+    active_line_end: u16,
+    /// First visible column (in GPU cycles)
+    active_column_start: u16,
+    /// One past the last visible column (in GPU cycles)
+    active_column_end: u16,
+}
+
+impl ApertureGeometry {
+    /// Returns the width of the visible area, in GPU cycles
+    fn width_cycles(self) -> u16 {
+        self.active_column_end
+            .saturating_sub(self.active_column_start)
+    }
+
+    /// Returns the width of the visible area, in VRAM pixels (rounding up)
+    fn width_pixels(self, mode: DisplayMode) -> u16 {
+        let w = self.width_cycles();
+        let pd = mode.pixel_divider();
+
+        (w + pd - 1) / pd
+    }
+
+    /// Returns the height of the visible area for a single field
+    fn field_height(self) -> u16 {
+        self.active_line_end.saturating_sub(self.active_line_start)
     }
 }

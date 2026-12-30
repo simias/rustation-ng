@@ -193,7 +193,7 @@ pub fn start() -> Handle {
 
 type CommandBuffer = Vec<Command>;
 
-#[derive(serde::Serialize, serde::Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Copy, Clone, Debug)]
 pub enum Command {
     /// GP0 register command
     Gp0(u32),
@@ -219,7 +219,7 @@ impl Command {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Copy, Clone, Debug)]
 pub enum RasterizerOption {
     VRamDisplayMode(crate::VRamDisplayMode),
     ForceTransparency(bool),
@@ -227,6 +227,14 @@ pub enum RasterizerOption {
     DitherForceDisable(bool),
     Wireframe(bool),
     DrawPolygons(bool),
+    ApertureGeometryNtsc {
+        active_line_start: u16,
+        active_column_start: u16,
+    },
+    ApertureGeometryPal {
+        active_line_start: u16,
+        active_column_start: u16,
+    },
 }
 
 /// Buffer containing one rendered frame

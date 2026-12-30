@@ -778,6 +778,42 @@ impl libretro::Context for Context {
             .gpu
             .set_rasterizer_option(RasterizerOption::DrawPolygons(draw_poly));
 
+        let (ap_ntsc, ap_pal) = if options::CoreOptions::aperture() {
+            let line_off = options::CoreOptions::aperture_line_off();
+            // The only meaningful unit for columns here is number of GPU clock ticks, but
+            // that's obviously not very user friendly, so I just scale arbitrarily to give a
+            // visually meaningful increment.
+            //
+            // A 10 tick offset means shifting the output between 1 and 2.5 VRAM pixels
+            // depending on the pixel divider config.
+            let col_off = options::CoreOptions::aperture_column_off() * 10;
+
+            (
+                RasterizerOption::ApertureGeometryNtsc {
+                    active_line_start: 16u16.saturating_add_signed(line_off),
+                    active_column_start: 608u16.saturating_add_signed(col_off),
+                },
+                RasterizerOption::ApertureGeometryPal {
+                    active_line_start: 37u16.saturating_add_signed(line_off),
+                    active_column_start: 608u16.saturating_add_signed(col_off),
+                },
+            )
+        } else {
+            (
+                RasterizerOption::ApertureGeometryNtsc {
+                    active_line_start: 0,
+                    active_column_start: 0,
+                },
+                RasterizerOption::ApertureGeometryPal {
+                    active_line_start: 0,
+                    active_column_start: 0,
+                },
+            )
+        };
+
+        self.psx.gpu.set_rasterizer_option(ap_ntsc);
+        self.psx.gpu.set_rasterizer_option(ap_pal);
+
         self.psx
             .cd
             .set_cd_loading_speed(options::CoreOptions::cd_speed() / 2);
@@ -1225,6 +1261,12 @@ mod options {
             => "Force transparency for all draw commands; disabled|enabled";
         wireframe: WireframeMode, parse_wireframe
             => "Draw wireframe for triangles and quads; disabled|overlay|wireframe only";
+        aperture: bool, parse_bool
+            => "Emulate CRT aperture/overscan; enabled|disabled";
+        aperture_line_off: i16, parse_i16
+            => "Aperture vertical offset; 0|+1|+2|+3|+4|+5|-5|-4|-3|-2|-1";
+        aperture_column_off: i16, parse_i16
+            => "Aperture horizontal offset; 0|+1|+2|+3|+4|+5|+6|+7|+8|+9|+10|-10|-9|-8|-7|-6|-5|-4|-3|-2|-1";
         gte_overclock: bool, parse_bool
             => "GTE overclock; disabled|enabled";
         cd_speed: u8, parse_u8
@@ -1291,6 +1333,12 @@ mod options {
 
     fn parse_u8(opt: &str) -> Result<u8, <u8 as FromStr>::Err> {
         let num = opt.trim_matches(|c: char| !c.is_numeric());
+
+        num.parse()
+    }
+
+    fn parse_i16(opt: &str) -> Result<i16, <i16 as FromStr>::Err> {
+        let num = opt.trim_matches(|c: char| !c.is_numeric() && !(c == '-'));
 
         num.parse()
     }
