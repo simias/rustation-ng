@@ -854,6 +854,8 @@ impl libretro::Context for Context {
             }
             Err(_) => warn!("Couldn't reset game"),
         }
+
+        libretro::Context::refresh_variables(self);
     }
 
     fn gl_context_reset(&mut self) {}
