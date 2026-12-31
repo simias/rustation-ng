@@ -625,11 +625,14 @@ where
 
 /// Parses the command word for a VRAM store, load or copy and returns the dimensions of the target
 /// rectangle
-pub fn vram_access_dimensions(dim: u32, is_load: bool) -> (i32, i32) {
+pub fn vram_access_dimensions(dim: u32, is_load: bool) -> (u16, u16) {
     // Width is in GPU pixels, i.e. 16bits per pixel
-    let mut width = dim & 0x3ff;
+    let mut width = (dim & 0x3ff) as u16;
 
     // XXX recheck this, a comment in mednafen says that the results for VRAM load are inconsistent
+    //
+    // After testing: indeed inconsistent, the real value seems to change between calls and on my
+    // console is shorter than this. This is clearly bogus behaviour though.
     if width == 0 {
         width = 1024;
     }
@@ -639,24 +642,27 @@ pub fn vram_access_dimensions(dim: u32, is_load: bool) -> (i32, i32) {
     // Doing this correctly is important, otherwise we can hang after the first scripted fight in
     // Star Ocean 2 for instance (VRAM load with height = 0x200)
     let height = if is_load {
-        match (dim >> 16) & 0x3ff {
+        match ((dim >> 16) & 0x3ff) as u16 {
             n if n <= 0x200 => n,
             n => n & 0x1ff,
         }
     } else {
-        match (dim >> 16) & 0x1ff {
+        match ((dim >> 16) & 0x1ff) as u16 {
             0 => 0x200,
             n => n,
         }
     };
 
-    (width as i32, height as i32)
+    (width, height)
 }
 
 /// Parses the command word for a VRAM store or load and returns the number of words about to be
 /// read/written
-fn vram_access_length_words(dim: u32, is_load: bool) -> i32 {
+fn vram_access_length_words(dim: u32, is_load: bool) -> u32 {
     let (width, height) = vram_access_dimensions(dim, is_load);
+
+    let width = u32::from(width);
+    let height = u32::from(height);
 
     // Total number of words to complete the transfer. Since every pixel is 16bit and we transfer
     // 32bits at a time we need to round up
@@ -675,8 +681,8 @@ fn cmd_vram_copy(psx: &mut Psx) {
 
     let (width, height) = vram_access_dimensions(dim, false);
 
-    let duration = width * height * 2;
-    psx.gpu.draw_time(duration as CycleCount);
+    let duration = CycleCount::from(width) * CycleCount::from(height) * 2;
+    psx.gpu.draw_time(duration);
 }
 
 fn cmd_vram_store(psx: &mut Psx) {
@@ -688,7 +694,7 @@ fn cmd_vram_store(psx: &mut Psx) {
     let dim = psx.gpu.command_pop_to_rasterizer();
 
     let nwords = vram_access_length_words(dim, false);
-    psx.gpu.state = State::VRamStore(nwords as u32);
+    psx.gpu.state = State::VRamStore(nwords);
 }
 
 fn cmd_vram_load(psx: &mut Psx) {

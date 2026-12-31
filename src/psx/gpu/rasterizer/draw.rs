@@ -107,7 +107,7 @@ pub struct Rasterizer {
 impl Rasterizer {
     pub fn new() -> Rasterizer {
         Rasterizer {
-            vram: VRam::with_upscale_shift(0),
+            vram: VRam::new(),
             state: State::WaitingForCommand,
             cur_frame: Frame::new(0, 0),
             clip_x_min: 0,
@@ -212,13 +212,9 @@ impl Rasterizer {
                                 for &p in [p0, p1].iter() {
                                     let (x, y) = store.target_vram_offset();
 
-                                    let target = self.vram.native_pixel(x, y);
+                                    let target = self.vram.pixel(x, y);
                                     if self.mask_settings.can_draw_to(target) {
-                                        self.vram.set_native_pixel(
-                                            x,
-                                            y,
-                                            self.mask_settings.mask(p),
-                                        );
+                                        self.vram.set_pixel(x, y, self.mask_settings.mask(p));
                                     }
 
                                     if store.next().is_none() {
@@ -322,38 +318,7 @@ impl Rasterizer {
             }
             RasterizerOption::Wireframe(v) => self.draw_wireframe = v,
             RasterizerOption::DrawPolygons(v) => self.draw_polygons = v,
-            RasterizerOption::UpscaleShift(v) => self.set_upscale_shift(v),
         }
-    }
-
-    pub fn set_upscale_shift(&mut self, upscale_shift: u8) {
-        if self.vram.upscale_shift == upscale_shift {
-            return;
-        }
-
-        self.clip_x_min >>= self.vram.upscale_shift;
-        self.clip_y_min >>= self.vram.upscale_shift;
-        self.clip_x_max >>= self.vram.upscale_shift;
-        self.clip_x_max >>= self.vram.upscale_shift;
-
-        self.clip_x_min <<= upscale_shift;
-        self.clip_y_min <<= upscale_shift;
-        self.clip_x_max <<= upscale_shift;
-        self.clip_x_max <<= upscale_shift;
-
-        // The clip is inclusive, so we need to offset when upscaling
-        self.clip_x_max += (1 << self.vram.upscale_shift) - 1;
-        self.clip_y_max += (1 << self.vram.upscale_shift) - 1;
-
-        let mut vram = VRam::with_upscale_shift(upscale_shift);
-
-        for y in 0..512 {
-            for x in 0..1024 {
-                vram.set_native_pixel(x, y, self.vram.native_pixel(x, y));
-            }
-        }
-
-        self.vram = vram;
     }
 
     /// Called when we should output a line to the output buffer
@@ -389,33 +354,27 @@ impl Rasterizer {
     }
 
     fn output_line(&mut self, x_start: u16, vram_y: u16, frame_y: u16) {
-        let x_start = u32::from(x_start) << self.vram.upscale_shift;
-        let frame_y = u32::from(frame_y) << self.vram.upscale_shift;
-        let vram_y = i32::from(vram_y) << self.vram.upscale_shift;
-
         if frame_y >= self.cur_frame.height {
             // Out-of-frame. This should only happen if the video mode changed within the current
             // frame, or for the very last line of the bottom field when we're interlaced.
             return;
         }
 
-        let xres = u32::from(self.xres()) << self.vram.upscale_shift;
+        let xres = self.xres();
 
         let width = min(self.cur_frame.width, xres);
 
         if self.display_off {
             // Output only black pixels
-            for y in 0..(1 << self.vram.upscale_shift) {
-                for x in 0..self.cur_frame.width {
-                    self.cur_frame.set_pixel(x, frame_y + y, 0);
-                }
+            for x in 0..self.cur_frame.width {
+                self.cur_frame.set_pixel(x, frame_y, 0);
             }
         } else if self.display_mode.output_24bpp() {
             // GPU is in 24bpp mode, we need to do some bitwise magic to recreate the values
             // correctly
 
             // X position in the framebuffer, in Byte
-            let mut fb_x = (x_start * 2) as i32;
+            let mut fb_x = x_start * 2;
 
             for x in 0..width {
                 // We need two consecutive pixels
@@ -444,12 +403,9 @@ impl Rasterizer {
             }
         } else {
             // GPU outputs pixels "normally", 15bpp native
-            for y in 0..(1i32 << self.vram.upscale_shift) {
-                for x in 0..width {
-                    let p = self.read_pixel((x_start + x) as i32, vram_y + y);
-                    self.cur_frame
-                        .set_pixel(x, frame_y + (y as u32), p.to_rgb888());
-                }
+            for x in 0..width {
+                let p = self.read_pixel(x_start + x, vram_y);
+                self.cur_frame.set_pixel(x, frame_y, p.to_rgb888());
             }
         }
     }
@@ -501,10 +457,7 @@ impl Rasterizer {
                     height -= 1;
                 }
 
-                let w = u32::from(width) << self.vram.upscale_shift;
-                let h = u32::from(height) << self.vram.upscale_shift;
-
-                (w, h)
+                (width, height)
             }
             mode => {
                 let (w, h) = mode.max_resolution();
@@ -515,24 +468,22 @@ impl Rasterizer {
                 // It's possible for this to fail if `vram_display_mode` was just switched and the
                 // current frame doesn't have the proper dimensions. In this case we're going to return
                 // a partially drawn leftover frame which is probably not too important.
-                if self.cur_frame.width >= u32::from(w) && self.cur_frame.height >= u32::from(h) {
+                if self.cur_frame.width >= w && self.cur_frame.height >= h {
                     for y in 0..h {
                         for x in 0..w {
                             let px_off = usize::from(y) * usize::from(w) + usize::from(x);
                             self.cur_frame.pixels[px_off] = match mode {
                                 VRamDisplayMode::Native => unreachable!(),
-                                VRamDisplayMode::Full16bpp => {
-                                    self.vram.native_pixel(x, y).to_rgb888()
-                                }
+                                VRamDisplayMode::Full16bpp => self.vram.pixel(x, y).to_rgb888(),
                                 VRamDisplayMode::Full8bpp => {
-                                    let p = self.vram.native_pixel(x >> 1, y).vram_bytes();
+                                    let p = self.vram.pixel(x >> 1, y).vram_bytes();
 
                                     let g = p[usize::from(x & 1)];
 
                                     Pixel::from_rgb(g, g, g).0
                                 }
                                 VRamDisplayMode::Full4bpp => {
-                                    let p = self.vram.native_pixel(x >> 2, y).to_mbgr1555();
+                                    let p = self.vram.pixel(x >> 2, y).to_mbgr1555();
                                     let n = [
                                         (p & 0xf) as u8,
                                         ((p >> 4) & 0xf) as u8,
@@ -550,7 +501,7 @@ impl Rasterizer {
                     }
                 }
 
-                (u32::from(w), u32::from(h))
+                (w, h)
             }
         };
 
@@ -569,17 +520,17 @@ impl Rasterizer {
     /// Create a new frame with the given `width` and `height` and containing the pixels in the VRAM
     /// region locatied at `left`x`top`. Used to implement VRAM reads
     fn copy_vram_rect(&mut self, left: u16, top: u16, width: u16, height: u16) -> Frame {
-        let mut frame = Frame::new(u32::from(width), u32::from(height));
+        let mut frame = Frame::new(width, height);
 
         for y in 0..height {
             let vram_y = (top + y) & 0x1ff;
             for x in 0..width {
                 let vram_x = (left + x) & 0x3ff;
 
-                let p = self.vram.native_pixel(vram_x, vram_y);
+                let p = self.vram.pixel(vram_x, vram_y);
                 // XXX I reuse Frame here for simplicity but since VRAM loads are 16 bits we waste
                 // half the storage here.
-                frame.set_pixel(u32::from(x), u32::from(y), u32::from(p.to_mbgr1555()));
+                frame.set_pixel(x, y, u32::from(p.to_mbgr1555()));
             }
         }
 
@@ -665,44 +616,24 @@ impl Rasterizer {
         self.maybe_rebuild_dither_table();
     }
 
-    fn read_pixel(&self, x: i32, y: i32) -> Pixel {
-        debug_assert!(
-            (0..(1024 << self.vram.upscale_shift)).contains(&x),
-            "x out of bounds ({})",
-            x
-        );
-        debug_assert!(
-            (0..(1024 << self.vram.upscale_shift)).contains(&y),
-            "y out of bounds ({})",
-            y
-        );
+    fn read_pixel(&self, x: u16, y: u16) -> Pixel {
+        debug_assert!(x < 1024, "x out of bounds ({x})",);
+        debug_assert!(y < 1024, "y out of bounds ({y})",);
 
-        let y = (y & ((0x200 << self.vram.upscale_shift) - 1)) as u32;
-        let x = x as u32;
-
-        self.vram.pixel(x, y)
+        self.vram.pixel(x, y & 0x1ff)
     }
 
-    fn draw_pixel<Transparency, Texture>(&mut self, x: i32, y: i32, mut color: Pixel)
+    fn draw_pixel<Transparency, Texture>(&mut self, x: u16, y: u16, mut color: Pixel)
     where
         Transparency: TransparencyMode,
         Texture: TextureMode,
     {
-        debug_assert!(
-            (0..(1024 << self.vram.upscale_shift)).contains(&x),
-            "x out of bounds ({})",
-            x
-        );
-        debug_assert!(
-            (0..(1024 << self.vram.upscale_shift)).contains(&y),
-            "y out of bounds ({})",
-            y
-        );
+        debug_assert!(x < 1024, "x out of bounds ({x})");
+        debug_assert!(y < 1024, "y out of bounds ({y})");
 
         // Apparently the PlayStation GPU supports 2MB VRAM (1024x1024, used in some arcade
         // machines apparently) but the bottom half isn't installed so it wraps around.
-        let y = (y & ((0x200 << self.vram.upscale_shift) - 1)) as u32;
-        let x = x as u32;
+        let y = y & 0x1ff;
 
         let bg_pixel = self.vram.pixel(x, y);
 
@@ -782,19 +713,16 @@ impl Rasterizer {
         let y_min = a.position.y;
         let y_max = c.position.y;
 
-        if y_max - y_min >= (512 << self.vram.upscale_shift) {
+        if y_max - y_min >= 512 {
             // Triangle is too tall, give up
             return;
         }
 
         // Clip test is done on unsigned 11-bit masked coordinates, for some reason
-        let us = self.vram.upscale_shift;
-
         let mut y_min_u = !0u32;
         let mut y_max_u = 0u32;
-
         for v in vertices.iter() {
-            let yu = (v.position.y as u32) & ((1 << (us + 11)) - 1);
+            let yu = (v.position.y as u32) & ((1 << 11) - 1);
             y_min_u = y_min_u.min(yu);
             y_max_u = y_max_u.max(yu);
         }
@@ -823,7 +751,7 @@ impl Rasterizer {
 
         let x_max = vertices.iter().map(|v| v.position.x).max().unwrap();
 
-        if x_max - x_min >= (1024 << self.vram.upscale_shift) {
+        if x_max - x_min >= 1024 {
             // Triangle is too large, give up
             return;
         }
@@ -832,7 +760,7 @@ impl Rasterizer {
         let mut x_min_u = !0u32;
         let mut x_max_u = 0u32;
         for v in vertices.iter() {
-            let xu = (v.position.x as u32) & ((1 << (11 + us)) - 1);
+            let xu = (v.position.x as u32) & ((1 << 11) - 1);
             x_min_u = x_min_u.min(xu);
             x_max_u = x_max_u.max(xu);
         }
@@ -1037,8 +965,6 @@ impl Rasterizer {
         let mut left_x = rc.left_x;
         let mut right_x = rc.right_x;
 
-        let raster_bits = 11 << self.vram.upscale_shift;
-
         if dir == RasterDir::Up {
             while y != rc.end_y {
                 // We move first, then we draw.
@@ -1046,7 +972,7 @@ impl Rasterizer {
                 left_x -= rc.left_dxdy;
                 right_x -= rc.right_dxdy;
 
-                let y_raster = extend_to_i32(y as u32, raster_bits);
+                let y_raster = extend_to_i32(y as u32, 11);
 
                 if y_raster < self.clip_y_min {
                     // We left the drawing area
@@ -1065,7 +991,7 @@ impl Rasterizer {
             }
         } else {
             while y != rc.end_y {
-                let y_raster = extend_to_i32(y as u32, raster_bits);
+                let y_raster = extend_to_i32(y as u32, 11);
 
                 if y_raster > self.clip_y_max {
                     // We left the drawing area
@@ -1112,7 +1038,7 @@ impl Rasterizer {
         // But *also* we should not do the sign-extension too early, because otherwise it causes
         // other issues.
         let mut w = right_x - left_x;
-        let mut x = extend_to_i32(left_x as u32, 11 << self.vram.upscale_shift);
+        let mut x = extend_to_i32(left_x as u32, 11);
         let mut start_x = left_x;
 
         if x < self.clip_x_min {
@@ -1139,12 +1065,12 @@ impl Rasterizer {
                     if Texture::is_raw_texture() {
                         // No need to worry about truncation here since textures are always 555
                         // anyway
-                        self.draw_pixel::<Transparency, Texture>(x, y, texel);
+                        self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, texel);
                     } else {
                         // Texture blending: the final color is a combination of the texel and
                         // the computed gouraud color
                         let blend = self.blend_and_dither(x, y, texel, vars.color());
-                        self.draw_pixel::<Transparency, Texture>(x, y, blend);
+                        self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, blend);
                     }
                 }
             } else {
@@ -1159,7 +1085,7 @@ impl Rasterizer {
 
                 let color = Pixel::from_rgb(r, g, b);
 
-                self.draw_pixel::<Transparency, Texture>(x, y, color);
+                self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, color);
             }
             vars.translate_right::<Texture, Shading>(deltas);
         }
@@ -1194,34 +1120,28 @@ impl Rasterizer {
             (0, 0)
         };
 
-        /* We always draw rects at native res */
-        let clip_x_min = self.clip_x_min >> self.vram.upscale_shift;
-        let clip_y_min = self.clip_y_min >> self.vram.upscale_shift;
-        let clip_x_max = self.clip_x_max >> self.vram.upscale_shift;
-        let clip_y_max = self.clip_y_max >> self.vram.upscale_shift;
+        let mut x_start = extend_to_i32(origin.x() as u32, 11);
+        let x_end = min(x_start + width, self.clip_x_max + 1);
 
-        let mut x_start = extend_to_i32((origin.x() >> self.vram.upscale_shift) as u32, 11);
-        let x_end = min(x_start + width, clip_x_max + 1);
+        let mut y_start = extend_to_i32(origin.y() as u32, 11);
+        let y_end = min(y_start + height, self.clip_y_max + 1);
 
-        let mut y_start = extend_to_i32((origin.y() >> self.vram.upscale_shift) as u32, 11);
-        let y_end = min(y_start + height, clip_y_max + 1);
-
-        if x_start < clip_x_min {
+        if x_start < self.clip_x_min {
             if Texture::is_textured() {
-                let skip = (clip_x_min - x_start) * u_inc;
+                let skip = (self.clip_x_min - x_start) * u_inc;
 
                 u_start = u_start.wrapping_add(skip as u8);
             }
-            x_start = clip_x_min;
+            x_start = self.clip_x_min;
         }
 
-        if y_start < clip_y_min {
+        if y_start < self.clip_y_min {
             if Texture::is_textured() {
-                let skip = (clip_y_min - y_start) * u_inc;
+                let skip = (self.clip_y_min - y_start) * u_inc;
 
                 v = v.wrapping_add(skip as u8);
             }
-            y_start = clip_y_min;
+            y_start = self.clip_y_min;
         }
 
         if x_end <= x_start || y_end <= y_start {
@@ -1249,32 +1169,18 @@ impl Rasterizer {
                     let texel = self.get_texel(u, v);
                     // If the pixel is equal to 0 (including mask bit) then we don't draw it
                     if !texel.is_nul() {
-                        for y in
-                            (y << self.vram.upscale_shift)..((y + 1) << self.vram.upscale_shift)
-                        {
-                            for x in
-                                (x << self.vram.upscale_shift)..((x + 1) << self.vram.upscale_shift)
-                            {
-                                if Texture::is_raw_texture() {
-                                    self.draw_pixel::<Transparency, Texture>(x, y, texel);
-                                } else {
-                                    // Texture blending: the final color is a combination of the texel and
-                                    // the solid color. Rect are never dithered.
-                                    let blend = self.blend(texel, origin.color);
-                                    self.draw_pixel::<Transparency, Texture>(x, y, blend);
-                                }
-                            }
+                        if Texture::is_raw_texture() {
+                            self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, texel);
+                        } else {
+                            // Texture blending: the final color is a combination of the texel and
+                            // the solid color. Rect are never dithered.
+                            let blend = self.blend(texel, origin.color);
+                            self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, blend);
                         }
                     }
                 } else {
                     // No texture
-                    for y in (y << self.vram.upscale_shift)..((y + 1) << self.vram.upscale_shift) {
-                        for x in
-                            (x << self.vram.upscale_shift)..((x + 1) << self.vram.upscale_shift)
-                        {
-                            self.draw_pixel::<Transparency, Texture>(x, y, color);
-                        }
-                    }
+                    self.draw_pixel::<Transparency, Texture>(x as u16, y as u16, color);
                 }
                 u = u.wrapping_add(u_inc as u8);
             }
@@ -1310,27 +1216,25 @@ impl Rasterizer {
             return;
         }
 
-        if dx >= (1024 << self.vram.upscale_shift) || dy >= (512 << self.vram.upscale_shift) {
+        if dx >= 1024 || dy >= 512 {
             // Line is too long, ignore
             return;
         }
 
-        let min_x = min(start_x, end_x);
-        let max_x = max(start_x, end_x);
-        let min_y = min(start_y, end_y);
-        let max_y = max(start_y, end_y);
+        let min_x = min(start_x, end_x) & 0x7ff;
+        let max_x = max(start_x, end_x) & 0x7ff;
+        let min_y = min(start_y, end_y) & 0x7ff;
+        let max_y = max(start_y, end_y) & 0x7ff;
 
-        let clip_mask = (1 << (11 + self.vram.upscale_shift)) - 1;
+        let min_x_u = min_x.min(max_x);
+        let max_x_u = min_x.max(max_x);
+        let min_y_u = min_y.min(max_y);
+        let max_y_u = min_y.max(max_y);
 
-        let min_x_u = ((min_x as u32) & clip_mask).min((max_x as u32) & clip_mask);
-        let max_x_u = ((min_x as u32) & clip_mask).max((max_x as u32) & clip_mask);
-        let min_y_u = ((min_y as u32) & clip_mask).min((max_y as u32) & clip_mask);
-        let max_y_u = ((min_y as u32) & clip_mask).max((max_y as u32) & clip_mask);
-
-        let clipped = max_y_u < (self.clip_y_min as u32)
-            || min_y_u > (self.clip_y_max as u32)
-            || max_x_u < (self.clip_x_min as u32)
-            || min_x_u > (self.clip_x_max as u32);
+        let clipped = max_y_u < self.clip_y_min
+            || min_y_u > self.clip_y_max
+            || max_x_u < self.clip_x_min
+            || min_x_u > self.clip_x_max;
 
         if clipped {
             // The line is completely outside of the clipping area
@@ -1364,8 +1268,8 @@ impl Rasterizer {
         let mut blue = FpVar::new_center(start.blue());
 
         for _t in 0..=long_edge {
-            let x = extend_to_i32(lx.truncate() as u32, 11 << self.vram.upscale_shift);
-            let y = extend_to_i32(ly.truncate() as u32, 11 << self.vram.upscale_shift);
+            let x = extend_to_i32(lx.truncate() as u32, 11);
+            let y = extend_to_i32(ly.truncate() as u32, 11);
             let r = red.truncate();
             let g = green.truncate();
             let b = blue.truncate();
@@ -1399,7 +1303,7 @@ impl Rasterizer {
 
             let color = Pixel::from_rgb(r, g, b);
 
-            self.draw_pixel::<Transparency, NoTexture>(x, y, color);
+            self.draw_pixel::<Transparency, NoTexture>(x as u16, y as u16, color);
         }
     }
 
@@ -1800,7 +1704,7 @@ impl TextureMapper {
         // Naturally this goes out of bounds, but I presume that we're supposed to wrap around (not
         // tested on real hardware)
         for i in 0..nentries {
-            self.clut_cache[i as usize] = vram.native_pixel((clut_x + i) & 0x3ff, clut_y)
+            self.clut_cache[i as usize] = vram.pixel((clut_x + i) & 0x3ff, clut_y)
         }
     }
 
@@ -1877,7 +1781,7 @@ impl TextureMapper {
             cacheline.tag = tag;
 
             for i in 0..4u16 {
-                cacheline.pixels[usize::from(i)] = vram.native_pixel((fb_x & !3) + i, fb_y);
+                cacheline.pixels[usize::from(i)] = vram.pixel((fb_x & !3) + i, fb_y);
             }
         }
 
@@ -2176,9 +2080,6 @@ where
         vertex.position.x += rasterizer.draw_offset_x;
         vertex.position.y += rasterizer.draw_offset_y;
 
-        vertex.position.x <<= rasterizer.vram.upscale_shift;
-        vertex.position.y <<= rasterizer.vram.upscale_shift;
-
         if Texture::is_textured() {
             if v == 0 {
                 clut = params[index];
@@ -2264,9 +2165,6 @@ where
         // Add the draw offset
         vertex.position.x += rasterizer.draw_offset_x;
         vertex.position.y += rasterizer.draw_offset_y;
-
-        vertex.position.x <<= rasterizer.vram.upscale_shift;
-        vertex.position.y <<= rasterizer.vram.upscale_shift;
 
         if Texture::is_textured() {
             if v == 0 {
@@ -2403,8 +2301,6 @@ where
 
             v.position.x += rasterizer.draw_offset_x;
             v.position.y += rasterizer.draw_offset_y;
-            v.position.x <<= rasterizer.vram.upscale_shift;
-            v.position.y <<= rasterizer.vram.upscale_shift;
 
             (opcode as u8, v)
         }
@@ -2421,9 +2317,6 @@ where
     end_vertex.set_position(params[index]);
     end_vertex.position.x += rasterizer.draw_offset_x;
     end_vertex.position.y += rasterizer.draw_offset_y;
-
-    end_vertex.position.x <<= rasterizer.vram.upscale_shift;
-    end_vertex.position.y <<= rasterizer.vram.upscale_shift;
 
     rasterizer.draw_line::<Transparency, Shading>(start_vertex, end_vertex.clone());
 
@@ -2447,8 +2340,6 @@ where
     index += 1;
     start_vertex.position.x += rasterizer.draw_offset_x;
     start_vertex.position.y += rasterizer.draw_offset_y;
-    start_vertex.position.x <<= rasterizer.vram.upscale_shift;
-    start_vertex.position.y <<= rasterizer.vram.upscale_shift;
 
     let mut end_vertex = Vertex::new(0);
 
@@ -2462,9 +2353,6 @@ where
     end_vertex.set_position(params[index]);
     end_vertex.position.x += rasterizer.draw_offset_x;
     end_vertex.position.y += rasterizer.draw_offset_y;
-
-    end_vertex.position.x <<= rasterizer.vram.upscale_shift;
-    end_vertex.position.y <<= rasterizer.vram.upscale_shift;
 
     rasterizer.draw_line::<Transparency, Shading>(start_vertex, end_vertex);
 }
@@ -2523,10 +2411,10 @@ fn cmd_vram_copy(rasterizer: &mut Rasterizer, params: &[u32]) {
     let dst = params[2];
     let dim = params[3];
 
-    let src_x = ((src & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-    let src_y = (((src >> 16) & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-    let dst_x = ((dst & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-    let dst_y = (((dst >> 16) & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
+    let src_x = (src & 0x3ff) as u16;
+    let src_y = ((src >> 16) & 0x3ff) as u16;
+    let dst_x = (dst & 0x3ff) as u16;
+    let dst_y = ((dst >> 16) & 0x3ff) as u16;
 
     let (width, height) = vram_access_dimensions(dim, false);
 
@@ -2534,12 +2422,9 @@ fn cmd_vram_copy(rasterizer: &mut Rasterizer, params: &[u32]) {
     // different buffer?
     rasterizer.tex_mapper.cache_invalidate();
 
-    let xmask = (0x400 << rasterizer.vram.upscale_shift) - 1;
-    let ymask = (0x200 << rasterizer.vram.upscale_shift) - 1;
-
     for y in 0..height {
-        let sy = (y + src_y) & ymask;
-        let ty = (y + dst_y) & ymask;
+        let sy = (y + src_y) & 0x1ff;
+        let ty = (y + dst_y) & 0x1ff;
 
         for x in (0..width).step_by(128) {
             // The use of a 128px intermediate buffer is taken from mednafen
@@ -2549,12 +2434,12 @@ fn cmd_vram_copy(rasterizer: &mut Rasterizer, params: &[u32]) {
             let w = std::cmp::min(width - x, 128);
 
             for dx in 0..w {
-                let sx = (src_x + x + dx) & xmask;
+                let sx = (src_x + x + dx) & 0x3ff;
                 copy_buf[dx as usize] = rasterizer.read_pixel(sx, sy);
             }
 
             for dx in 0..w {
-                let tx = (dst_x + x + dx) & xmask;
+                let tx = (dst_x + x + dx) & 0x3ff;
 
                 let p = copy_buf[dx as usize];
 
@@ -2630,7 +2515,7 @@ fn cmd_fill_rect(rasterizer: &mut Rasterizer, params: &[u32]) {
             // XXX Probably worth adding a test just in case.
             let x_pos = (start_x + x) & 1023;
 
-            rasterizer.vram.set_native_pixel(x_pos, y_pos, color);
+            rasterizer.vram.set_pixel(x_pos, y_pos, color);
         }
     }
 }
@@ -2642,19 +2527,15 @@ fn cmd_tex_window(rasterizer: &mut Rasterizer, params: &[u32]) {
 fn cmd_clip_top_left(rasterizer: &mut Rasterizer, params: &[u32]) {
     let clip = params[0];
 
-    rasterizer.clip_x_min = ((clip & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-    rasterizer.clip_y_min = (((clip >> 10) & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
+    rasterizer.clip_x_min = (clip & 0x3ff) as i32;
+    rasterizer.clip_y_min = ((clip >> 10) & 0x3ff) as i32;
 }
 
 fn cmd_clip_bot_right(rasterizer: &mut Rasterizer, params: &[u32]) {
     let clip = params[0];
 
-    rasterizer.clip_x_max = ((clip & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-    rasterizer.clip_y_max = (((clip >> 10) & 0x3ff) as i32) << rasterizer.vram.upscale_shift;
-
-    // The clip is inclusive, so we need to offset when upscaling
-    rasterizer.clip_x_max += (1 << rasterizer.vram.upscale_shift) - 1;
-    rasterizer.clip_y_max += (1 << rasterizer.vram.upscale_shift) - 1;
+    rasterizer.clip_x_max = (clip & 0x3ff) as i32;
+    rasterizer.clip_y_max = ((clip >> 10) & 0x3ff) as i32;
 }
 
 fn cmd_draw_mode(rasterizer: &mut Rasterizer, params: &[u32]) {
@@ -3778,56 +3659,33 @@ impl CacheLine {
 
 struct VRam {
     pixels: Vec<Pixel>,
-    /// Upscale shift value. 0 for native.
-    upscale_shift: u8,
 }
 
 impl VRam {
-    fn with_upscale_shift(upscale_shift: u8) -> VRam {
+    fn new() -> VRam {
         VRam {
-            pixels: vec![Pixel::black(); (1024 << upscale_shift) * (512 << upscale_shift)],
-            upscale_shift,
+            pixels: vec![Pixel::black(); 1024 * 512],
         }
     }
 
-    /// Returns the pixel at x, y where x an y are in native 1x coordinates.
-    fn native_pixel(&self, x: u16, y: u16) -> Pixel {
-        self.pixel(
-            u32::from(x) << self.upscale_shift,
-            u32::from(y) << self.upscale_shift,
-        )
-    }
-
-    /// Sets the pixel at x, y where x an y are in native 1x coordinates.
-    fn set_native_pixel(&mut self, x: u16, y: u16, p: Pixel) {
-        for yo in 0..(1 << self.upscale_shift) {
-            for xo in 0..(1 << self.upscale_shift) {
-                self.set_pixel(
-                    (u32::from(x) << self.upscale_shift) + xo,
-                    (u32::from(y) << self.upscale_shift) + yo,
-                    p,
-                )
-            }
-        }
-    }
-
-    /// Returns the pixel at x, y where x and y are in upscaled coordinates
-    fn pixel(&self, x: u32, y: u32) -> Pixel {
+    fn pixel(&self, x: u16, y: u16) -> Pixel {
         let x = x as usize;
         let y = y as usize;
 
-        self.pixels[(1024 << self.upscale_shift) * y + x]
+        self.pixels[1024 * y + x]
     }
 
-    /// Sets the pixel at x, y where x and y are in upscaled coordinates
-    fn set_pixel(&mut self, x: u32, y: u32, p: Pixel) {
+    fn set_pixel(&mut self, x: u16, y: u16, p: Pixel) {
         let x = x as usize;
         let y = y as usize;
 
-        self.pixels[(1024 << self.upscale_shift) * y + x] = p
+        self.pixels[1024 * y + x] = p
     }
 }
 
+/// The custom format was introduced when we supported upscaling (so that the saved FB would always
+/// be native resolution). Unfortunately we can't go back now because it would invalidate all
+/// existing savestates.
 impl Serialize for VRam {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -3837,7 +3695,7 @@ impl Serialize for VRam {
 
         for y in 0..512 {
             for x in 0..1024 {
-                tup.serialize_element(&self.native_pixel(x, y))?;
+                tup.serialize_element(&self.pixel(x, y))?;
             }
         }
 
@@ -3865,7 +3723,7 @@ impl<'de> Deserialize<'de> for VRam {
             where
                 S: SeqAccess<'de>,
             {
-                let mut vram = VRam::with_upscale_shift(0);
+                let mut vram = VRam::new();
 
                 for y in 0..512 {
                     for x in 0..1024 {
@@ -3874,7 +3732,7 @@ impl<'de> Deserialize<'de> for VRam {
                             None => return Err(de::Error::invalid_length(y * 1024 + x, &self)),
                         };
 
-                        vram.set_native_pixel(x as u16, y as u16, p);
+                        vram.set_pixel(x as u16, y as u16, p);
                     }
                 }
 

@@ -101,9 +101,9 @@ struct Context {
     /// Objects used to deal with reading/storing the memory card images to files
     memcard_files: [MemoryCardFile; 2],
     /// Internal frame width
-    internal_width: u32,
+    internal_width: u16,
     /// Internal frame height
-    internal_height: u32,
+    internal_height: u16,
     /// Current max width
     max_width: u32,
     /// Current max height
@@ -443,8 +443,6 @@ impl Context {
     }
 
     fn get_geometry(&self) -> libretro::GameGeometry {
-        let upscale_shift = options::CoreOptions::internal_upscale_factor();
-
         let vram_display_mode = options::CoreOptions::display_full_vram();
 
         let (w, h) = vram_display_mode.max_resolution();
@@ -456,19 +454,17 @@ impl Context {
         let max_width;
         let max_height;
         if w <= 640 && h <= 576 {
-            max_width = (640 << upscale_shift) as libc::c_uint;
-            max_height = (576 << upscale_shift) as libc::c_uint;
+            max_width = 640 as libc::c_uint;
+            max_height = 576 as libc::c_uint;
         } else {
             // Normally only used in "weird" modes such as "show full VRAM"
-            //
-            // Does not scale with upscale_shift
             max_width = w as libc::c_uint;
             max_height = h as libc::c_uint;
         }
 
         libretro::GameGeometry {
-            base_width: self.internal_width,
-            base_height: self.internal_height,
+            base_width: u32::from(self.internal_width),
+            base_height: u32::from(self.internal_height),
             max_width,
             max_height,
             aspect_ratio,
@@ -520,14 +516,17 @@ impl Context {
             }
         }
 
+        let fw = u32::from(frame.width);
+        let fh = u32::from(frame.height);
+
         if self.spu_overlay {
             use crate::psx::gpu::Pixel;
 
-            let key_h = frame.height / 50;
-            let key_yoff = (frame.height - key_h * 24) / 25;
+            let key_h = fh / 50;
+            let key_yoff = (fh - key_h * 24) / 25;
 
-            let key_w = frame.width / 20;
-            let key_xoff = frame.width / 100;
+            let key_w = fw / 20;
+            let key_xoff = fw / 100;
 
             for v in 0..24 {
                 let color = if self.psx.spu.is_voice_active(v) {
@@ -540,7 +539,7 @@ impl Context {
                     let yoff = key_yoff + (key_yoff + key_h) * u32::from(v);
 
                     for y in yoff..(yoff + key_h) {
-                        frame.pixels[(y * frame.width + x) as usize] = color.to_rgb888();
+                        frame.pixels[(y * fw + x) as usize] = color.to_rgb888();
                     }
                 }
             }
@@ -550,7 +549,7 @@ impl Context {
             use crate::psx::gpu::Pixel;
 
             // Draw the disc state indicator
-            let dim = std::cmp::min(frame.width / 10, frame.height);
+            let dim = std::cmp::min(fw / 10, fh);
             let x_off = dim;
             let y_off = dim;
 
@@ -560,7 +559,7 @@ impl Context {
             let y_center = y_off + dim / 2;
 
             let mut draw_pixel = |x: u32, y: u32, color: Pixel| {
-                frame.pixels[(y * frame.width + x) as usize] = color.to_rgb888();
+                frame.pixels[(y * fw + x) as usize] = color.to_rgb888();
             };
 
             let col = match state {
@@ -640,7 +639,7 @@ impl Context {
             }
         }
 
-        libretro::frame_done(&frame.pixels, frame.width, frame.height);
+        libretro::frame_done(&frame.pixels, fw, fh);
     }
 }
 
@@ -778,11 +777,6 @@ impl libretro::Context for Context {
         self.psx
             .gpu
             .set_rasterizer_option(RasterizerOption::DrawPolygons(draw_poly));
-
-        let upscale_shift = options::CoreOptions::internal_upscale_factor();
-        self.psx
-            .gpu
-            .set_rasterizer_option(RasterizerOption::UpscaleShift(upscale_shift));
 
         self.psx
             .cd
@@ -1223,8 +1217,6 @@ mod options {
 
     libretro_variables!(
     pub struct CoreOptions (prefix = "rustation") {
-        internal_upscale_factor: u8, parse_upscale
-            => "Internal upscaling factor; 1x (native)|2x|4x";
         internal_color_depth: u8, parse_u8
             => "Internal color depth; dithered 15bpp (native)|24bpp";
         display_full_vram: VRamDisplayMode, parse_full_vram
@@ -1287,14 +1279,6 @@ mod options {
                 Err(())
             }
         }
-    }
-
-    fn parse_upscale(opt: &str) -> Result<u8, <u8 as FromStr>::Err> {
-        let num = opt.trim_matches(|c: char| !c.is_numeric());
-
-        let n: u8 = num.parse()?;
-
-        Ok(n.ilog2() as u8)
     }
 
     fn parse_percent(opt: &str) -> Result<f32, <u32 as FromStr>::Err> {

@@ -227,7 +227,6 @@ pub enum RasterizerOption {
     DitherForceDisable(bool),
     Wireframe(bool),
     DrawPolygons(bool),
-    UpscaleShift(u8),
 }
 
 /// Buffer containing one rendered frame
@@ -235,13 +234,13 @@ pub enum RasterizerOption {
 pub struct Frame {
     /// Frame pixels in xRGB 8888 format. Its size must always be *exactly* `width * height`.
     pub pixels: Vec<u32>,
-    pub width: u32,
-    pub height: u32,
+    pub width: u16,
+    pub height: u16,
 }
 
 impl Frame {
-    fn new(width: u32, height: u32) -> Frame {
-        let npixels = width * height;
+    fn new(width: u16, height: u16) -> Frame {
+        let npixels = usize::from(width) * usize::from(height);
 
         Frame {
             pixels: vec![0; npixels as usize],
@@ -250,7 +249,7 @@ impl Frame {
         }
     }
 
-    fn set_pixel(&mut self, x: u32, y: u32, p: u32) {
+    fn set_pixel(&mut self, x: u16, y: u16, p: u32) {
         debug_assert!(x < self.width);
         debug_assert!(y < self.height);
 
