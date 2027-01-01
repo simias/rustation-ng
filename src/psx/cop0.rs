@@ -14,6 +14,21 @@ use super::{Psx, cpu, irq};
 /// Coprocessor 0: System control
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Cop0 {
+    /// Cop0 register 3: Break on PC
+    #[serde(default)]
+    bpc: u32,
+    /// Cop0 register 5: Break on Data Access
+    #[serde(default)]
+    bda: u32,
+    /// Cop0 register 7: Breakpoint control
+    #[serde(default)]
+    dcic: u32,
+    /// Cop0 register 9: Break on Data Access Mask
+    #[serde(default)]
+    bdam: u32,
+    /// Cop0 register 11: Break on PC Mask
+    #[serde(default)]
+    bpcm: u32,
     /// Cop0 register 12: Status register
     sr: u32,
     /// Cop0 register 13: Cause register
@@ -25,6 +40,11 @@ pub struct Cop0 {
 impl Cop0 {
     pub fn new() -> Cop0 {
         Cop0 {
+            bpc: 0,
+            bda: 0,
+            dcic: 0,
+            bdam: 0,
+            bpcm: 0,
             sr: 0,
             cause: 0,
             epc: 0,
@@ -57,11 +77,62 @@ impl Cop0 {
 /// Move To Coprocessor 0
 pub fn mtc0(psx: &mut Psx, cop_r: RegisterIndex, v: u32) {
     match cop_r.0 {
-        // Breakpoints registers
-        3 | 5 | 6 | 7 | 9 | 11 => {
-            if v != 0 {
-                warn!("Unhandled write to cop0r{}: {:08x}", cop_r.0, v)
+        // Break on PC
+        3 => {
+            if v != psx.cop0.bpc {
+                warn!("Write to COP0 BPC: {v:x}");
             }
+
+            psx.cop0.bpc = v;
+        }
+        // Break on Data Address
+        5 => {
+            if v != psx.cop0.bda {
+                warn!("Write to COP0 BDA: {v:x}");
+            }
+
+            psx.cop0.bda = v;
+        }
+        6 => {
+            if v != 0 {
+                warn!("Unhandled write to COP0 JUMP_DEST: {v:x}")
+            }
+        }
+        // Breakpoint control
+        7 => {
+            // Mask tested on SCPH-1002
+            let dcic = v & 0xff80f03f;
+
+            // Final Fantasy VIII (French, libcrypt game) writes 0xe1800000 to this register, after
+            // setting BPC to 0x1f000000 and BPCM to 0x1ffc0000:
+            //
+            //    bpc: 1f000000
+            //    bpcm: 1ffc0000
+            //    bda: 1ffc0000
+            //    bdam: 80099310
+            //    dcic: e1800000
+            //
+            // This means that a breakpoint would be triggered if the CPU attempts to execute
+            // through Expansion Region 1. I think the idea is to "sabotage" any cheat device on the
+            // console: any pre-installed hook is cleared, any attempt to somehow jump to the
+            // expansion later will hit the breakpoint landmine.
+            if dcic != 0 {
+                warn!("Write to COP0 DCIC: {dcic:x}");
+            }
+
+            psx.cop0.dcic = dcic;
+        }
+        // Break on Data Address Mask
+        9 => {
+            if v != psx.cop0.bdam {
+                warn!("Write to COP0 BDAM: {v:x}");
+            }
+
+            psx.cop0.bdam = v;
+        }
+        // Break on PC Mask
+        11 => {
+            psx.cop0.bpcm = v;
         }
         12 => {
             psx.cop0.sr = v;
@@ -83,18 +154,24 @@ pub fn mtc0(psx: &mut Psx, cop_r: RegisterIndex, v: u32) {
 /// Move From Coprocessor 0
 pub fn mfc0(psx: &mut Psx, cop_r: RegisterIndex) -> u32 {
     match cop_r.0 {
+        3 => psx.cop0.bpc,
+        5 => psx.cop0.bda,
         6 => {
-            // No$ says this register "randomly" memorizes a jump target after certain exceptions
-            // occur. Doesn't seem very useful and would require a lot more testing to implement
-            // accurately.
+            // XXX No$ says this register "randomly" memorizes a jump target after certain
+            // exceptions occur. Doesn't seem very useful and would require a lot more testing to
+            // implement accurately.
+            //
+            // Mednafen does set this value when an exception occurs within a branch delay slot,
+            // recording the target. That does make more sense than No$ "randomly memorized jump
+            // address" explanation, but it's possible that the value stored here is actually not
+            // well defined if the exception occurs outside of a branch delay slot (since presumably
+            // in this case the value is "don't care").
+            //
+            // Unclear if any game needs this.
             warn!("Unhandled read from JUMP_DEST (cop0r6)");
             0
         }
-        7 => {
-            // DCIC: breakpoint control
-            warn!("Unhandled read from DCIC (cop0r7)");
-            0
-        }
+        7 => psx.cop0.dcic,
         8 => {
             // This register should be mostly useless on the PlayStation since it doesn't have
             // virtual memory, however some exceptions do write to this register so maybe it's
@@ -102,6 +179,8 @@ pub fn mfc0(psx: &mut Psx, cop_r: RegisterIndex) -> u32 {
             warn!("Unhandled read from BAD_VADDR (cop0r8)");
             psx.cop0.bad()
         }
+        9 => psx.cop0.bdam,
+        11 => psx.cop0.bpcm,
         12 => psx.cop0.sr(),
         13 => cause(psx),
         14 => psx.cop0.epc,
