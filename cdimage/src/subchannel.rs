@@ -33,7 +33,7 @@
 use crate::bcd::Bcd;
 use crate::msf::Msf;
 
-use crate::{crc, CdError, CdResult, SessionFormat};
+use crate::{CdError, CdResult, SessionFormat, crc};
 
 /// Full contents of a Q subchannel frame, parsed. From this structure we should be able to
 /// regenerate the raw Subchannel Q data losslessly
@@ -536,11 +536,7 @@ impl AdrControl {
 
     /// Set the value of the "digital copy permitted" control bit
     pub fn set_digital_copy_permited(&mut self, set: bool) {
-        if set {
-            self.0 |= 0x20
-        } else {
-            self.0 &= !0x20
-        }
+        if set { self.0 |= 0x20 } else { self.0 &= !0x20 }
     }
     /// Return true if pre-emphasis is enabled.
     ///
@@ -552,11 +548,7 @@ impl AdrControl {
 
     /// Set the value of the pre-emphasis audio control bit
     pub fn set_pre_emphasis(&mut self, set: bool) {
-        if set {
-            self.0 |= 0x10
-        } else {
-            self.0 &= !0x10
-        }
+        if set { self.0 |= 0x10 } else { self.0 &= !0x10 }
     }
 
     /// Return true if this is a 4-channel audio track. The vast majority of audio CDs are
@@ -567,11 +559,7 @@ impl AdrControl {
 
     /// Set the value of the four-channel audio control bit
     pub fn set_four_channel_audio(&mut self, set: bool) {
-        if set {
-            self.0 |= 0x80
-        } else {
-            self.0 &= !0x80
-        }
+        if set { self.0 |= 0x80 } else { self.0 &= !0x80 }
     }
 
     /// Retrieve the mode of the data specified by this Q-subchannel.

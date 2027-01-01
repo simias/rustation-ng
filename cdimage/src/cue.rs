@@ -12,7 +12,7 @@ use std::path::Path;
 
 use crate::internal::IndexCache;
 use crate::sector::Sector;
-use crate::subchannel::{QData, Q};
+use crate::subchannel::{Q, QData};
 use crate::{CdResult, DiscPosition, Image, Toc};
 
 use self::parser::{BinSource, BinaryBlob, CueParser};

@@ -4,8 +4,8 @@ extern crate clap;
 use std::path::Path;
 use std::str::FromStr;
 
-use cdimage::msf::Msf;
 use cdimage::Image;
+use cdimage::msf::Msf;
 use clap::{Parser, ValueEnum};
 use std::io::Write;
 

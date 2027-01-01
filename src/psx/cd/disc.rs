@@ -3,6 +3,7 @@ use crate::error::{PsxError, Result};
 use crate::psx::gpu::VideoStandard;
 pub use cache::Cache as CdCache;
 use cache::CachedResult;
+use cdimage::sbi::SubQMapper;
 use cdimage::{Bcd, CdResult, DiscPosition, Image, Msf, Sector, Toc};
 use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
@@ -19,16 +20,22 @@ pub struct Disc {
     cache: CdCache,
     /// Disc serial number
     serial: SerialNumber,
+    /// Remapper for subchannel data
+    subq_mapper: SubQMapper,
 }
 
 impl Disc {
     /// Reify a disc using `image` as a backend.
-    pub fn new(image: Box<dyn Image + Send>) -> Result<Disc> {
+    pub fn new(image: Box<dyn Image + Send>, subq_mapper: SubQMapper) -> Result<Disc> {
         let mut cache = CdCache::new(image);
 
         let serial = extract_serial_number(&mut cache)?;
 
-        let disc = Disc { cache, serial };
+        let disc = Disc {
+            cache,
+            serial,
+            subq_mapper,
+        };
 
         Ok(disc)
     }
@@ -38,6 +45,7 @@ impl Disc {
         Disc {
             cache: CdCache::new_with_toc(Box::new(DummyImage), toc),
             serial,
+            subq_mapper: SubQMapper::empty(),
         }
     }
 
@@ -56,6 +64,10 @@ impl Disc {
 
     pub fn serial_number(&self) -> SerialNumber {
         self.serial
+    }
+
+    pub fn remap_subq(&self, msf: Msf, subq: &mut [u8; 12]) -> bool {
+        self.subq_mapper.remap(msf, subq)
     }
 }
 

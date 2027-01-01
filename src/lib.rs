@@ -57,6 +57,7 @@ use crate::psx::cd::disc::Region;
 use crate::sha::sha256;
 use box_array::BoxArray;
 use cdimage::cue::Cue;
+use cdimage::sbi::SubQMapper;
 use error::{PsxError, Result};
 use memory_card::MemoryCardFile;
 use psx::bios::Metadata;
@@ -306,7 +307,18 @@ impl Context {
             Cue::new_from_zip(path)
         }?;
 
-        let disc = Disc::new(Box::new(disc))?;
+        // See if we have an SBI file alongside the image (necessary for libcrypt-protected games)
+        let sbi_path = image.path().with_extension("sbi");
+
+        let mapper = if sbi_path.is_file() {
+            info!("Loading SubQ data from {}", sbi_path.display());
+
+            SubQMapper::from_sbi(sbi_path)?
+        } else {
+            SubQMapper::empty()
+        };
+
+        let disc = Disc::new(Box::new(disc), mapper)?;
 
         let serial = disc.serial_number();
         let region = disc.region();

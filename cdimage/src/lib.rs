@@ -20,6 +20,7 @@ pub mod disc_position;
 mod ecc;
 pub mod internal;
 pub mod msf;
+pub mod sbi;
 pub mod sector;
 pub mod subchannel;
 mod toc;
@@ -163,9 +164,7 @@ pub enum CdError {
     BadTrack,
     #[error("Attempted to access a track past its end")]
     EndOfTrack,
-    #[error(
-        "The sync pattern at the start of a CD-ROM sector (0x00, 0xff * 10, 0x00) was invalid"
-    )]
+    #[error("The sync pattern at the start of a CD-ROM sector (0x00, 0xff * 10, 0x00) was invalid")]
     BadSyncPattern,
     #[error("Attempted to parse invalid BCD data")]
     BadBcd,

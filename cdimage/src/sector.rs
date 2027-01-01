@@ -532,11 +532,7 @@ impl XaSubmode {
     pub fn form(self) -> XaForm {
         let form2 = self.0 & (1 << 5) != 0;
 
-        if form2 {
-            XaForm::Form2
-        } else {
-            XaForm::Form1
-        }
+        if form2 { XaForm::Form2 } else { XaForm::Form1 }
     }
 
     /// True if the Real-Time Sector (RT) bit is set

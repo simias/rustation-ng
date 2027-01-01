@@ -1,4 +1,4 @@
-use crate::subchannel::{QData, Q};
+use crate::subchannel::{Q, QData};
 use crate::{Bcd, CdError, CdResult, Msf, Sector, SessionFormat, Track, TrackFormat};
 use std::fmt;
 

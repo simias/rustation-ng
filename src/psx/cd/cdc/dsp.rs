@@ -471,9 +471,7 @@ fn read_sector(cdc: &mut Cdc) {
         Err(e) => panic!("Can't read sector {}: {}", cdc.dsp.position, e),
     };
 
-    // XXX TODO
-    let subq_crc_ok = true;
-
+    let mut subq_crc_ok = true;
     let mut subq = sector.q().to_raw();
 
     // The last two bytes of the data read from the subq pin are *not* the checksum (the checksum
@@ -484,7 +482,21 @@ fn read_sector(cdc: &mut Cdc) {
     // See mendafen's code: it does appear to me an audio peak value
     let msf = match cdc.dsp.position {
         DiscPosition::LeadIn(msf) => msf,
-        DiscPosition::Program(msf) => msf,
+        DiscPosition::Program(msf) => {
+            if disc.remap_subq(msf, &mut subq) {
+                // This sector's SUBQ is non-standard/corrupted (probably libcrypt stuff)
+                //
+                // Note that we *shouldn't* check if the contents of subq actually fail the checksum
+                // check here, because SBI files don't actually carry the checksum data so we have
+                // to assume that it's invalid regardless of what's actually in SUBQ.
+                //
+                // Since we also overwrite subq CRC bytes below, we don't have to artificially
+                // corrupt the CRC either.
+                subq_crc_ok = false;
+            }
+
+            msf
+        }
     };
 
     if msf.sector_index() & 1 != 0 {

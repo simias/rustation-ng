@@ -1,12 +1,12 @@
-use super::{Cue, CueTrackType, Storage, CUE_SHEET_MAX_LENGTH};
+use super::{CUE_SHEET_MAX_LENGTH, Cue, CueTrackType, Storage};
+use crate::CdError;
+use crate::CdResult;
+use crate::TrackFormat;
 use crate::bcd::Bcd;
 use crate::internal::{Index, IndexCache};
 use crate::msf::Msf;
 use crate::subchannel::AdrControl;
-use crate::CdError;
-use crate::CdResult;
-use crate::TrackFormat;
-use std::fs::{metadata, File};
+use std::fs::{File, metadata};
 use std::io;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
