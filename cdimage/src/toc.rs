@@ -213,10 +213,10 @@ fn ridgeracer_toc() -> Toc {
             let start = start.parse().unwrap();
             let length = length.parse().unwrap();
 
-            let mut control = if format.is_audio() {
-                ::subchannel::AdrControl::AUDIO
+            let control = if format.is_audio() {
+                crate::subchannel::AdrControl::AUDIO
             } else {
-                ::subchannel::AdrControl::DATA
+                crate::subchannel::AdrControl::DATA
             };
 
             Track {
@@ -275,7 +275,7 @@ fn lead_out_generation() {
 
 #[test]
 fn lead_in_generation() {
-    use DiscPosition;
+    use crate::DiscPosition;
     let toc = ridgeracer_toc();
 
     let expected: &[[u8; 12]] = &[

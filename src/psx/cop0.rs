@@ -106,9 +106,9 @@ pub fn mtc0(psx: &mut Psx, cop_r: RegisterIndex, v: u32) {
             // Final Fantasy VIII (French, libcrypt game) writes 0xe1800000 to this register, after
             // setting BPC to 0x1f000000 and BPCM to 0x1ffc0000:
             //
-            //    bpc: 1f000000
+            //    bpc:  1f000000
             //    bpcm: 1ffc0000
-            //    bda: 1ffc0000
+            //    bda:  1ffc0000
             //    bdam: 80099310
             //    dcic: e1800000
             //
@@ -116,6 +116,9 @@ pub fn mtc0(psx: &mut Psx, cop_r: RegisterIndex, v: u32) {
             // through Expansion Region 1. I think the idea is to "sabotage" any cheat device on the
             // console: any pre-installed hook is cleared, any attempt to somehow jump to the
             // expansion later will hit the breakpoint landmine.
+            //
+            // Then the game proceeds to sample the libcrypt sectors, and stores the 16bit key in
+            // the low halfword of BPC (which is masked by BPCM, so doesn't change behaviour).
             if dcic != 0 {
                 warn!("Write to COP0 DCIC: {dcic:x}");
             }

@@ -563,8 +563,8 @@ pub enum XaForm {
 
 #[test]
 fn empty_mode_1() {
-    use bcd::Bcd;
-    use subchannel::QData;
+    use crate::bcd::Bcd;
+    use crate::subchannel::QData;
 
     // Empty sector dumped from "Les Chevaliers de Baphomet", disc 1, sector 00:02:14
     let expected: [u8; 0x930] = [
@@ -660,7 +660,7 @@ fn empty_mode_1() {
         disc_msf: Msf::from_bcd(0x00, 0x02, 0x14).unwrap(),
     };
 
-    let q = Q::from_qdata_mode1(qdata, ::subchannel::AdrControl::DATA);
+    let q = Q::from_qdata_mode1(qdata, crate::subchannel::AdrControl::DATA);
     let sector = Sector::empty(q, format).unwrap();
 
     assert!(sector.edc_valid());
@@ -672,8 +672,8 @@ fn empty_mode_1() {
 
 #[test]
 fn empty_mode_2_xa_form_1() {
-    use bcd::Bcd;
-    use subchannel::QData;
+    use crate::bcd::Bcd;
+    use crate::subchannel::QData;
 
     // Empty sector dumped from "Metal Gear Solid", disc 1, sector 00:02:03
     let expected: [u8; 0x930] = [
@@ -769,7 +769,7 @@ fn empty_mode_2_xa_form_1() {
         disc_msf: Msf::from_bcd(0x00, 0x02, 0x03).unwrap(),
     };
 
-    let q = Q::from_qdata_mode1(qdata, ::subchannel::AdrControl::DATA);
+    let q = Q::from_qdata_mode1(qdata, crate::subchannel::AdrControl::DATA);
 
     let sector = Sector::empty(q, format).unwrap();
 

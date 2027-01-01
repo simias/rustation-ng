@@ -256,7 +256,7 @@ impl FromStr for Msf {
 #[cfg(test)]
 mod test {
     use super::Msf;
-    use bcd::Bcd;
+    use crate::bcd::Bcd;
     use std::str::FromStr;
 
     #[test]
