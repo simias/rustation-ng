@@ -829,20 +829,6 @@ impl Rasterizer {
             return;
         }
 
-        // Clip test is done on unsigned 11-bit masked coordinates, for some reason
-        let mut y_min_u = !0u32;
-        let mut y_max_u = 0u32;
-        for v in vertices.iter() {
-            let yu = (v.position.y as u32) & ((1 << 11) - 1);
-            y_min_u = y_min_u.min(yu);
-            y_max_u = y_max_u.max(yu);
-        }
-
-        if y_max_u < (self.clip_y_min as u32) || y_min_u > (self.clip_y_max as u32) {
-            // The triangle is fully above or below the clip area, we don't have anything to draw
-            return;
-        }
-
         // Find the left side of the bounding box and the index of the core vertex. The core vertex
         // is the one we'll start drawing from.
         let core_vertex = vertices
@@ -864,20 +850,6 @@ impl Rasterizer {
 
         if x_max - x_min >= 1024 {
             // Triangle is too large, give up
-            return;
-        }
-
-        // Same as above, clip calculated on 11bit unsigned vals
-        let mut x_min_u = !0u32;
-        let mut x_max_u = 0u32;
-        for v in vertices.iter() {
-            let xu = (v.position.x as u32) & ((1 << 11) - 1);
-            x_min_u = x_min_u.min(xu);
-            x_max_u = x_max_u.max(xu);
-        }
-        if x_max_u < (self.clip_x_min as u32) || x_min_u > (self.clip_x_max as u32) {
-            // The triangle is fully to the left or right of the draw area, we don't have anything
-            // to draw
             return;
         }
 
